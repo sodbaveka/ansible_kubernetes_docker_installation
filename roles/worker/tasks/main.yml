@@ -1,0 +1,96 @@
+---
+- name: Configuration repository on Debian
+  ansible.builtin.shell: |
+    # Nettoyer
+    rm -f /etc/apt/sources.list.d/kubernetes.list /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+   
+    # Configurer repository
+    mkdir -p /etc/apt/keyrings
+    curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.30/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.30/deb/ /' > /etc/apt/sources.list.d/kubernetes.list
+    chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg /etc/apt/sources.list.d/kubernetes.list
+    apt-get update
+  when: ansible_os_family == "Debian"
+
+- name: Configurer le repository Kubernetes officiel pour RHEL
+  ansible.builtin.yum_repository:
+    name: kubernetes
+    description: Kubernetes Repository
+    baseurl: https://pkgs.k8s.io/core:/stable:/v1.30/rpm/
+    enabled: yes
+    gpgcheck: yes
+    gpgkey: https://pkgs.k8s.io/core:/stable:/v1.30/rpm/repodata/repomd.xml.key
+    exclude: kubelet kubeadm kubectl cri-tools kubernetes-cni
+    repo_gpgcheck: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Update yum cache on RedHat
+  yum:
+    update_cache: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install kubeadm, kubelet and kubectl on Debian
+  apt:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+    update_cache: yes
+  when: ansible_os_family == "Debian"
+
+- name: Install kubeadm, kubelet and kubectl on RedHat
+  yum:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+    disable_excludes: kubernetes  # ← CRUCIAL !
+  when: ansible_os_family == "RedHat"
+
+# - name: Enable and start kubelet
+#   systemd:
+#     name: kubelet
+#     enabled: yes
+#     state: started
+
+- name: Reset kubeadm on worker before join
+  command: kubeadm reset -f
+  ignore_errors: yes
+
+- name: Stop kubelet service
+  systemd:
+    name: kubelet
+    state: stopped
+  ignore_errors: yes
+
+- name: Clean Kubernetes directories
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/kubernetes
+    - /var/lib/kubelet
+    - /var/lib/cni
+    - /run/kubernetes
+    
+- name: Start container runtime
+  systemd:
+    name: containerd
+    state: started
+    enabled: yes
+
+- name: Clean join command to remove line continuation
+  set_fact:
+    join_command_clean: "{{ join_command | regex_replace('\\\\\\s+', ' ') }}"
+
+- name: Join node to Kubernetes cluster
+  shell: "{{ join_command_clean }}"
+  when: join_command is defined and join_command | length > 0
+
+- name: Ensure Docker service is started and enabled
+  systemd:
+    name: docker
+    state: started
+    enabled: yes

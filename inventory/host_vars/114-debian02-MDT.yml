@@ -1,0 +1,3 @@
+---
+ansible_host: 172.27.99.114
+hostname: 114-debian02-MDT

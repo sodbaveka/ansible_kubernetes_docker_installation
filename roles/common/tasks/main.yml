@@ -1,0 +1,73 @@
+---
+- name: Update apt cache on Debian
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600   # Ne met à jour que si le cache a plus d'une heure
+  when: ansible_os_family == "Debian"
+  retries: 3
+  delay: 10
+  register: apt_update_result
+  until: apt_update_result is succeeded
+
+- name: Update yum cache on RedHat
+  yum:
+    update_cache: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install common packages on Debian
+  apt:
+    name:
+      - curl
+      - apt-transport-https
+      - ca-certificates
+      - software-properties-common
+    state: present
+    update_cache: no
+  when: ansible_os_family == "Debian"
+
+- name: Install common packages on RedHat
+  yum:
+    name:
+      - curl
+      - yum-utils
+      - device-mapper-persistent-data
+      - lvm2
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Disable swap
+  command: swapoff -a
+  when: ansible_swaptotal_mb > 0
+
+- name: Backup fstab before disabling swap
+  copy:
+    src: /etc/fstab
+    dest: /etc/fstab.bak
+    remote_src: yes
+  when: ansible_swaptotal_mb > 0
+
+- name: Ensure swap is disabled in fstab
+  replace:
+    path: /etc/fstab
+    regexp: '^([^#].*swap)'
+    replace: '#\1'
+  when: ansible_swaptotal_mb > 0
+
+- name: Load kernel modules
+  modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - br_netfilter
+    - overlay
+
+- name: Set sysctl params for Kubernetes
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: yes
+  loop:
+    - { name: net.bridge.bridge-nf-call-iptables, value: 1 }
+    - { name: net.ipv4.ip_forward, value: 1 }
+    - { name: net.bridge.bridge-nf-call-ip6tables, value: 1 }

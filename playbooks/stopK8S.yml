@@ -1,0 +1,31 @@
+---
+- hosts: all
+  become: yes
+  tasks:
+    - name: Stop kubelet and Docker service
+      systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - kubelet
+        - docker
+
+    - name: Reset kubeadm
+      command: kubeadm reset -f
+
+    - name: Clean Kubernetes directories
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/kubernetes
+        - /var/lib/etcd
+        - /var/lib/kubelet
+        - /var/lib/cni
+        - /run/kubernetes
+
+    - name: Delete CNI interfaces
+      shell: |
+        ip link delete cni0 || true
+        ip link delete flannel.1 || true
+      ignore_errors: yes

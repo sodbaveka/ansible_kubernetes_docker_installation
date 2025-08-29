@@ -1,0 +1,7 @@
+---
+# handlers file for master
+- name: Restart Docker
+  systemd:
+    name: docker
+    state: restarted
+  listen: Restart Docker

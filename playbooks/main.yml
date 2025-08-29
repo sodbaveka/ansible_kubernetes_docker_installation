@@ -1,0 +1,33 @@
+---
+- hosts: all
+  become: yes
+  roles:
+    - role: common
+      tags: common
+    - role: runtime
+      tags: runtime
+
+- hosts: masters
+  become: yes
+  roles:
+    - role: master
+      tags: master
+      register: master_result
+      run_once: true
+  tasks:
+    - name: Debug join_command on master
+      debug:
+        var: join_command
+
+- hosts: workers
+  become: yes
+  vars:
+    join_command: "{{ hostvars[groups['masters'][0]].join_command }}"
+  roles:
+    - role: worker
+      tags: worker
+
+  tasks:
+    - name: Debug join_command on worker
+      debug:
+        var: join_command

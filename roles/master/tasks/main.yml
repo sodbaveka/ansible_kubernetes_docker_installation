@@ -1,0 +1,159 @@
+---
+- name: Configuration repository on Debian
+  ansible.builtin.shell: |
+    # Nettoyer
+    rm -f /etc/apt/sources.list.d/kubernetes.list /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    # Configurer repository
+    mkdir -p /etc/apt/keyrings
+    curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.30/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.30/deb/ /' > /etc/apt/sources.list.d/kubernetes.list
+    chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg /etc/apt/sources.list.d/kubernetes.list
+    apt-get update
+  when: ansible_os_family == "Debian"
+   
+- name: Configurer le repository Kubernetes officiel pour RHEL
+  ansible.builtin.yum_repository:
+    name: kubernetes
+    description: Kubernetes Repository
+    baseurl: https://pkgs.k8s.io/core:/stable:/v1.30/rpm/
+    enabled: yes
+    gpgcheck: yes
+    gpgkey: https://pkgs.k8s.io/core:/stable:/v1.30/rpm/repodata/repomd.xml.key
+    exclude: kubelet kubeadm kubectl cri-tools kubernetes-cni
+    repo_gpgcheck: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Update yum cache on RedHat
+  yum:
+    update_cache: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install kubeadm, kubelet and kubectl on Debian
+  apt:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+    update_cache: yes
+  when: ansible_os_family == "Debian"
+
+- name: Install kubeadm, kubelet and kubectl on RedHat
+  yum:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+    disable_excludes: kubernetes  # ← CRUCIAL !
+  when: ansible_os_family == "RedHat"
+
+- name: Enable and start kubelet
+  systemd:
+    name: kubelet
+    enabled: yes
+    state: started
+
+- name: Reset kubeadm on master
+  command: kubeadm reset -f
+  become: yes
+
+- name: Create /etc/docker/daemon.json to configure Docker cgroup driver
+  copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {
+        "exec-opts": ["native.cgroupdriver=systemd"],
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "100m"
+        },
+        "storage-driver": "overlay2"
+      }
+  notify: Restart Docker
+  become: yes
+
+- name: Initialize Kubernetes master
+  command: kubeadm init --pod-network-cidr=10.244.0.0/16
+  register: kubeadm_init
+  args:
+    creates: /etc/kubernetes/admin.conf
+
+- name: Debug kubeadm init output
+  debug:
+    var: kubeadm_init.stdout_lines
+
+- name: Set join command fact
+  set_fact:
+    join_command: >-
+      {{
+        kubeadm_init.stdout_lines
+        | select('match', '^kubeadm join|^\s+--')
+        | join(' ')
+        | trim()
+      }}
+
+- name: Create .kube directory
+  file:
+    path: /root/.kube
+    state: directory
+    mode: 0700
+
+- name: Copy admin.conf to .kube/config
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: yes
+    mode: 0600
+
+- name: Check kubectl version
+  shell: kubectl version --client
+  become: yes
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: kubectl_version
+
+- debug:
+    var: kubectl_version.stdout
+
+- name: List namespaces
+  shell: kubectl get namespaces
+  become: yes
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: namespaces
+
+- debug:
+    var: namespaces.stdout_lines
+
+- name: Deploy Flannel network plugin
+  shell: KUBECONFIG=/etc/kubernetes/admin.conf /usr/bin/kubectl apply -f https://raw.githubusercontent.com/coreos/flannel/master/Documentation/kube-flannel.yml
+  become: yes
+  # environment:
+  #   KUBECONFIG: /etc/kubernetes/admin.conf
+  register: flannel_apply
+  #ignore_errors: no
+
+- debug:
+    var: flannel_apply.stdout_lines
+
+- debug:
+    var: flannel_apply.stderr_lines
+
+- name: List namespaces after Flannel apply
+  shell: kubectl get namespaces
+  become: yes
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: namespaces_after
+
+- debug:
+    var: namespaces_after.stdout_lines
+
+- name: Check KUBECONFIG env variable
+  shell: echo $KUBECONFIG
+  become: yes
+  register: kubeconfig_env
+
+- debug:
+    var: kubeconfig_env.stdout
